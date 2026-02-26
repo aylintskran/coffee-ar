@@ -64,7 +64,7 @@
 
     async function buildPlane(){
       const tex = await new Promise((resolve, reject) => {
-        new THREE.TextureLoader().load("coffee.png.png", resolve, undefined, reject);
+        new THREE.TextureLoader().load("coffee.png", resolve, undefined, reject);
       });
       tex.colorSpace = THREE.SRGBColorSpace;
 
