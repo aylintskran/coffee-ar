@@ -1,18 +1,159 @@
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="tr">
 <head>
-<meta charset="UTF-8">
-<script type="module" src="https://unpkg.com/@google/model-viewer/dist/model-viewer.min.js"></script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Coffee AR</title>
+  <style>
+    html, body { margin:0; height:100%; overflow:hidden; background:#000; font-family: system-ui; }
+    #overlay{
+      position:fixed; left:0; right:0; top:0; z-index:10;
+      padding:12px 14px; color:#fff; background:rgba(0,0,0,.45);
+      display:flex; justify-content:space-between; align-items:center; gap:10px;
+    }
+    button{ border:0; padding:10px 12px; border-radius:10px; background:#fff; font-weight:700; }
+    #hint{ position:fixed; bottom:10px; left:0; right:0; z-index:10; text-align:center; color:#fff; opacity:.9; font-size:13px;}
+    canvas{ display:block; }
+  </style>
 </head>
-<body style="margin:0;">
+<body>
+  <div id="overlay">
+    <div id="msg">Android Chrome’da <b>Start AR</b> → zemine dokun.</div>
+    <button id="start">Start AR</button>
+  </div>
+  <div id="hint">Not: iPhone’da WebXR AR çalışmayabilir.</div>
 
-<model-viewer 
-  src="coffee.png.png"
-  ar
-  camera-controls
-  auto-rotate
-  style="width:100%; height:100vh;">
-</model-viewer>
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
 
+    const startBtn = document.getElementById("start");
+    const msgEl = document.getElementById("msg");
+
+    let renderer, scene, camera;
+    let xrSession = null;
+    let hitTestSource = null;
+    let hitTestSourceRequested = false;
+
+    let reticle;
+    let coffeePlane = null;
+    let placed = false;
+
+    function initThree(){
+      renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
+      renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.xr.enabled = true;
+      document.body.appendChild(renderer.domElement);
+
+      scene = new THREE.Scene();
+      camera = new THREE.PerspectiveCamera();
+
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.0));
+
+      const ringGeo = new THREE.RingGeometry(0.06, 0.08, 32).rotateX(-Math.PI/2);
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      reticle = new THREE.Mesh(ringGeo, ringMat);
+      reticle.matrixAutoUpdate = false;
+      reticle.visible = false;
+      scene.add(reticle);
+
+      window.addEventListener("resize", () => {
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+    }
+
+    async function buildPlane(){
+      const tex = await new Promise((resolve, reject) => {
+        new THREE.TextureLoader().load("coffee.png.png", resolve, undefined, reject);
+      });
+      tex.colorSpace = THREE.SRGBColorSpace;
+
+      // boyut ayarı (metre)
+      const width = 0.45;
+      const height = 0.65;
+
+      const geo = new THREE.PlaneGeometry(width, height);
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent:true, side: THREE.DoubleSide });
+      const plane = new THREE.Mesh(geo, mat);
+
+      // zemine otursun diye altını yere getiriyoruz
+      plane.position.y = height / 2;
+
+      return plane;
+    }
+
+    async function startAR(){
+      if (!navigator.xr){
+        msgEl.textContent = "WebXR yok. Android Chrome ile dene.";
+        return;
+      }
+      const ok = await navigator.xr.isSessionSupported("immersive-ar").catch(()=>false);
+      if (!ok){
+        msgEl.textContent = "Bu tarayıcı AR desteklemiyor. Android Chrome önerilir.";
+        return;
+      }
+
+      initThree();
+
+      xrSession = await navigator.xr.requestSession("immersive-ar", {
+        requiredFeatures: ["hit-test"],
+        optionalFeatures: ["dom-overlay"],
+        domOverlay: { root: document.body }
+      });
+
+      renderer.xr.setReferenceSpaceType("local");
+      await renderer.xr.setSession(xrSession);
+
+      startBtn.style.display = "none";
+      msgEl.innerHTML = "Telefonu zemine tut, halka çıkınca <b>dokun</b>.";
+
+      coffeePlane = await buildPlane();
+
+      renderer.domElement.addEventListener("click", () => {
+        if (!reticle.visible || placed) return;
+        const pos = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
+
+        coffeePlane.position.set(pos.x, pos.y + coffeePlane.position.y, pos.z);
+
+        // kameraya dönük dursun
+        const camPos = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+        coffeePlane.lookAt(camPos.x, coffeePlane.position.y, camPos.z);
+
+        scene.add(coffeePlane);
+        placed = true;
+        msgEl.textContent = "Yerleştirildi ✅ (yeniden yerleştirmek için sayfayı yenile)";
+      });
+
+      renderer.setAnimationLoop((t, frame) => {
+        if (frame){
+          const referenceSpace = renderer.xr.getReferenceSpace();
+          const session = renderer.xr.getSession();
+
+          if (!hitTestSourceRequested){
+            session.requestReferenceSpace("viewer").then((viewerSpace) => {
+              session.requestHitTestSource({ space: viewerSpace }).then((source) => {
+                hitTestSource = source;
+              });
+            });
+            hitTestSourceRequested = true;
+          }
+
+          if (hitTestSource){
+            const hits = frame.getHitTestResults(hitTestSource);
+            if (hits.length){
+              const pose = hits[0].getPose(referenceSpace);
+              reticle.visible = true;
+              reticle.matrix.fromArray(pose.transform.matrix);
+            } else {
+              reticle.visible = false;
+            }
+          }
+        }
+        renderer.render(scene, camera);
+      });
+    }
+
+    startBtn.addEventListener("click", startAR);
+  </script>
 </body>
 </html>
